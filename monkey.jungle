@@ -23,3 +23,9 @@ fenix5splus.excludeAnnotations = newApi
 fenix5xplus.excludeAnnotations = newApi
 d2delta.excludeAnnotations = newApi
 d2deltas.excludeAnnotations = newApi
+# no Weather.getSunset (API < 3.3.0 or not supported)
+d2air.excludeAnnotations = newApi
+descentmk1.excludeAnnotations = newApi
+venud.excludeAnnotations = newApi
+vivoactive3m.excludeAnnotations = newApi
+vivoactive3mlte.excludeAnnotations = newApi

@@ -366,8 +366,9 @@ class AnyaBikeView extends Ui.DataField {
 		var now = Time.now();
 		var loc = info.currentLocation;
 		if (loc != null) {
+			// getSunset returns null when the sun doesn't set (polar day) or data is missing
 			var sunset_moment = getSunset(loc,now);
-			sunset = Gregorian.info(sunset_moment, Time.FORMAT_SHORT);
+			sunset = sunset_moment != null ? Gregorian.info(sunset_moment, Time.FORMAT_SHORT) : null;
 		} else {
 			sunset = null;
 		}
@@ -439,10 +440,13 @@ class AnyaBikeView extends Ui.DataField {
 		} else {
 			distUnitText = "km";
 		}
-		if (temperature != null) {
+		// temperature is not refreshed by compute() when the sensor has no new sample,
+		// so convert into a local to avoid re-applying °F conversion on every redraw
+		var temp = temperature;
+		if (temp != null) {
 			if (systemSettings.temperatureUnits == System.UNIT_STATUTE) {
 				tempUnitText = " °F";
-				temperature = (temperature * 9) / 5 + 32;
+				temp = (temp * 9) / 5 + 32;
 			} else {
 				tempUnitText = " °C";
 			}
@@ -926,7 +930,7 @@ class AnyaBikeView extends Ui.DataField {
 
 		var lineSunset = line3Y + display.tempSunsetShift;
 
-		if (temperature != null) {
+		if (temp != null) {
 			dc.setColor(0x00aaff, -1);
 			dc.drawText(
 				centerX - display.sunsetX,
@@ -940,7 +944,7 @@ class AnyaBikeView extends Ui.DataField {
 				centerX - display.sunsetX + 2,
 				lineSunset,
 				font,
-				temperature.format("%d") + tempUnitText,
+				temp.format("%d") + tempUnitText,
 				Gfx.TEXT_JUSTIFY_LEFT
 			);
 		}
