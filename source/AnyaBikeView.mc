@@ -25,35 +25,25 @@ class AnyaBikeView extends Ui.DataField {
 		maxSpeed,
 		timerTime,
 		totalAscent,
-		curSpeed,
 		currentPower;
-	var compass, elapsedDistanceText, clockTime;
+	var compass;
 	var font, fontsport;
 	var bgColor, txtColor, lineColor;
-	var slope, slopeText, slopeIcon, slopeColor, slopeColorText;
-	var spdUnitText, altUnitText, distUnitText, tempUnitText;
-	var connectTimeout;
-	var fourDigitShift = false;
+	var slope;
+	var tempUnitText;
+	// next sun event shown at the bottom: true = sunrise, false = sunset
+	var sunRise = false;
+	hidden var sunCalcAt = 0;
 
-	(:oldApi) var sc = new SunCalc();
 	var zoneInfo;
 	var restingHR, sporttype;
 
 	hidden var gradeUsePressure = false;
-	// How many elements are taken to calculate the average
-	(:newApi) hidden var avgSize = 3;
-	// How many elements are taken to calculate smoothed data
-	(:newApi) hidden var gradeBufferLength = 5;
-	// Smoothing factor. Less value - more smoothed.
-	(:newApi) hidden var smoothingFactor = 0.4f;
-	// Buffer for last gradeBufferLength data
-	(:newApi) hidden var gradeBuffer = [];
-	// Previous altitude or pressure
-	(:newApi) hidden var gradePrevSourceValue = 0.0f;
-	// Previous distance
-	(:newApi) hidden var gradePrevDistance = 0.0f;
-	// Previous grade value
-	(:newApi) hidden var gradePrevGrade = 0.0f;
+	// Fast gradient: least-squares slope of altitude over the last 50 m.
+	// A point is stored after every 2.5 m, so 21 points always cover 50 m.
+	// Chosen by comparing algorithms on recorded Edge 1040 / FR970 rides.
+	hidden var gDist, gAlt;
+	hidden var gHead = -1;
 	// Current pressure from API
 	hidden var pressure = 0.0f;
 
@@ -101,68 +91,45 @@ class AnyaBikeView extends Ui.DataField {
     }
 	}
 
-	(:oldApi) 
 	function computeGradeNew() {
-		return 0;
-	}
-
-	(:newApi) 
-	function computeGradeNew() {
-		// distance in meters
-		var distance = elapsedDistance * 1000;
-		var distanceDiff = Math.ceil(distance - gradePrevDistance);
-		gradePrevDistance = distance;
-
-		if (elapsedDistance == 0 || currentSpeed < 2 || distanceDiff == 0) {
-			return 0.0f;
+		if (gDist == null) {
+			gDist = new [21];
+			gAlt = new [21];
 		}
-
-		var calculatedGrade = 0.0f;
-		var valueDiff;
-
-		if (gradeUsePressure && pressure > 0) {
-			// Barometric formula taken from https://github.com/evilwombat/HikeFieldv2
-			valueDiff = gradePrevSourceValue - pressure;
-			calculatedGrade = (100 * (8434.15 * valueDiff)) / pressure / distanceDiff;
-			gradePrevSourceValue = pressure;
-		} else {
-			// Altitude formula
-			valueDiff = altitude - gradePrevSourceValue;
-			calculatedGrade = (100 * valueDiff) / distanceDiff;
-			gradePrevSourceValue = altitude;
+		var d = elapsedDistance * 1000;
+		if (gHead >= 0 && d - gDist[gHead] < 2.5) {
+			return slope;
 		}
+		gHead = (gHead + 1) % 21;
+		gDist[gHead] = d;
+		// pressure gives relative altitude via the barometric formula
+		gAlt[gHead] = gradeUsePressure && pressure > 0 ? -8434.15 * Math.ln(pressure) : altitude;
 
-		var gradeDiff = (calculatedGrade - gradePrevGrade).abs();
-		if (gradeDiff > 25) {
-			// Skip grade, which is very different from the previous one.
-			// And use the previous grade instead.
-			calculatedGrade = gradePrevGrade;
-		} else {
-			gradePrevGrade = calculatedGrade;
+		// regression relative to the newest point (keeps float precision)
+		var n = 0, sx = 0.0, sy = 0.0, sxx = 0.0, sxy = 0.0, span = 0.0;
+		for (var i = 0; i < 21; i++) {
+			if (gDist[i] == null) {
+				continue;
+			}
+			var x = gDist[i] - d;
+			if (x < -50) {
+				continue;
+			}
+			var y = gAlt[i] - gAlt[gHead];
+			n++;
+			sx += x;
+			sy += y;
+			sxx += x * x;
+			sxy += x * y;
+			if (x < span) {
+				span = x;
+			}
 		}
-
-		gradeBuffer.add(calculatedGrade);
-		if (gradeBuffer.size() == gradeBufferLength) {
-			// Remove first element and add current to end of buffer
-			gradeBuffer = gradeBuffer.slice(1, null);
-			// Smooth buffer and calculate average from last avgSize elements
-			return Math.mean(exponentialSmoothing(gradeBuffer).slice(-avgSize, null));
+		var den = n * sxx - sx * sx;
+		if (n >= 3 && den > 0 && span <= -25) {
+			return 100 * (n * sxy - sx * sy) / den;
 		}
-		return 0.0f;
-	}
-
-	// Taken from https://forums.garmin.com/developer/connect-iq/f/discussion/209421/grade-calc---filtered-and-fit
-	(:newApi) 
-	function exponentialSmoothing(data) {
-		var smoothedData = [data[0]];
-
-		for (var i = 1; i < data.size(); i++) {
-			var currentSmoothedValue =
-				smoothingFactor * data[i] + (1 - smoothingFactor) * smoothedData[i - 1];
-			smoothedData.add(currentSmoothedValue);
-		}
-
-		return smoothedData;
+		return slope;
 	}
 
 	function initialize() {
@@ -223,121 +190,63 @@ class AnyaBikeView extends Ui.DataField {
 	// Note that compute() and onUpdate() are asynchronous, and there is no
 	// guarantee that compute() will be called before onUpdate().
 	function compute(info) {
+		// fields can be missing on some devices (has), missing values count as zero
 		if (info has :altitude) {
-			if (info.altitude != null) {
-				altitude = info.altitude.toFloat();
-			} else {
-				altitude = 0.0f;
-			}
+			altitude = nz(info.altitude).toFloat();
 		}
 		if (info has :ambientPressure) {
-			if (info.ambientPressure != null) {
-				pressure = info.ambientPressure.toFloat();
+			pressure = nz(info.ambientPressure).toFloat();
+			if (pressure > 0) {
 				gradeUsePressure = Application.Properties.getValue("gradeUsePressure");
-			} else {
-				pressure = 0.0f;
 			}
 		}
 		if (info has :currentPower) {
-			if (info.currentPower != null) {
-				currentPower = info.currentPower;
-			} else {
-				currentPower = 0.0f;
-			}
+			currentPower = nz(info.currentPower);
 		}
 		if (info has :averageCadence) {
-			if (info.averageCadence != null) {
-				averageCadence = info.averageCadence;
-			} else {
-				averageCadence = 0.0f;
-			}
+			averageCadence = nz(info.averageCadence);
 		}
 		if (info has :averageSpeed) {
-			if (info.averageSpeed != null) {
-				averageSpeed = info.averageSpeed * 3.6;
-			} else {
-				averageSpeed = 0.0f;
-			}
+			averageSpeed = nz(info.averageSpeed) * 3.6;
 		}
 		if (info has :currentHeading) {
-			if (info.currentHeading != null) {
-				currentHeading = info.currentHeading * (180 / 3.1415926);
+			currentHeading = info.currentHeading;
+			if (currentHeading != null) {
+				currentHeading *= 180 / 3.1415926;
 				if (currentHeading < 0) {
 					currentHeading += 360;
 				}
-			} else {
-				currentHeading = null;
 			}
 		}
 		if (info has :currentHeartRate) {
-			if (info.currentHeartRate != null) {
-				currentHeartRate = info.currentHeartRate;
-			} else {
-				currentHeartRate = null;
-			}
+			currentHeartRate = info.currentHeartRate;
 		}
 		if (info has :currentLocationAccuracy) {
-			if (info.currentLocationAccuracy != null) {
-				GPSaccuracy = info.currentLocationAccuracy;
-			} else {
-				GPSaccuracy = 0;
-			}
+			GPSaccuracy = nz(info.currentLocationAccuracy);
 		}
 		if (info has :currentCadence) {
-			if (info.currentCadence != null) {
-				currentCadence = info.currentCadence;
-			} else {
-				currentCadence = null;
-			}
+			currentCadence = info.currentCadence;
 		}
 		if (info has :currentSpeed) {
-			if (info.currentSpeed != null) {
-				currentSpeed = info.currentSpeed * 3.6;
-			} else {
-				currentSpeed = 0.0f;
-			}
+			currentSpeed = nz(info.currentSpeed) * 3.6;
 		}
 		if (info has :elapsedDistance) {
-			if (info.elapsedDistance != null) {
-				elapsedDistance = info.elapsedDistance / 1000;
-			} else {
-				elapsedDistance = 0.0f;
-			}
+			elapsedDistance = nz(info.elapsedDistance) / 1000;
 		}
 		if (info has :elapsedTime) {
-			if (info.elapsedTime != null) {
-				elapsedTime = info.elapsedTime / 1000;
-			} else {
-				elapsedTime = 0.0f;
-			}
+			elapsedTime = nz(info.elapsedTime) / 1000;
 		}
 		if (info has :maxCadence) {
-			if (info.maxCadence != null) {
-				maxCadence = info.maxCadence;
-			} else {
-				maxCadence = 0.0f;
-			}
+			maxCadence = nz(info.maxCadence);
 		}
 		if (info has :maxSpeed) {
-			if (info.maxSpeed != null) {
-				maxSpeed = info.maxSpeed * 3.6;
-			} else {
-				maxSpeed = 0.0f;
-			}
+			maxSpeed = nz(info.maxSpeed) * 3.6;
 		}
 		if (info has :timerTime) {
-			if (info.timerTime != null) {
-				timerTime = info.timerTime / 1000;
-			} else {
-				timerTime = 0.0f;
-			}
+			timerTime = nz(info.timerTime) / 1000;
 		}
 		if (info has :totalAscent) {
-			if (info.totalAscent != null) {
-				totalAscent = info.totalAscent.toFloat();
-			} else {
-				totalAscent = 0.0f;
-			}
+			totalAscent = nz(info.totalAscent).toFloat();
 		}
 
 		if (
@@ -362,26 +271,54 @@ class AnyaBikeView extends Ui.DataField {
 		}
 
 		slope = computeGrade();
+		// altitude jumps (e.g. first GPS fix) would show nonsense like 500 %
+		if (slope > 50) {
+			slope = 50;
+		} else if (slope < -50) {
+			slope = -50;
+		}
 
-		var now = Time.now();
+		// Next sun event: today's sunrise before dawn, today's sunset during the
+		// day, tomorrow's sunrise after dusk. Recalculated once a minute.
+		// The API returns null when the sun doesn't rise/set (polar day/night).
 		var loc = info.currentLocation;
-		if (loc != null) {
-			// getSunset returns null when the sun doesn't set (polar day) or data is missing
-			var sunset_moment = getSunset(loc,now);
-			sunset = sunset_moment != null ? Gregorian.info(sunset_moment, Time.FORMAT_SHORT) : null;
-		} else {
+		if (loc == null) {
 			sunset = null;
+			sunCalcAt = 0;
+		} else {
+			var now = Time.now().value();
+			if (now >= sunCalcAt) {
+				sunCalcAt = now + 60;
+				var m = new Time.Moment(now);
+				var ev = getSun(loc, m, false);
+				sunRise = false;
+				if (ev == null || now > ev.value()) {
+					ev = getSun(loc, m.add(new Time.Duration(Gregorian.SECONDS_PER_DAY)), true);
+					sunRise = true;
+				} else {
+					var rise = getSun(loc, m, true);
+					if (rise != null && now < rise.value()) {
+						ev = rise;
+						sunRise = true;
+					}
+				}
+				sunset = ev != null ? Gregorian.info(ev, Time.FORMAT_SHORT) : null;
+			}
 		}
 	}
 
-  (:newApi) 
-	function getSunset (loc, now){
-		return Toybox.Weather.getSunset(loc, now);
+	function nz(v) {
+		return v == null ? 0.0f : v;
 	}
 
-	(:oldApi) 
-	function getSunset (loc, now){
-		return sc.calculate(now, loc.toRadians(), SUNSET);
+	(:newApi)
+	function getSun(loc, moment, rise) {
+		return rise ? Toybox.Weather.getSunrise(loc, moment) : Toybox.Weather.getSunset(loc, moment);
+	}
+
+	(:oldApi)
+	function getSun(loc, moment, rise) {
+		return SunCalc.event(moment, loc.toRadians(), rise);
 	}
 
 	function textWithIconOnCenter(dc, text, icon, unit, x, y, fnt, hShift) {
@@ -390,6 +327,16 @@ class AnyaBikeView extends Ui.DataField {
 		dc.drawText(x - w - 2, y + hShift, fontsport, icon, Gfx.TEXT_JUSTIFY_RIGHT);
 		dc.drawText(x, y, fnt, text, Gfx.TEXT_JUSTIFY_CENTER);
 		dc.drawText(x + w + 1, y + hShift, font, unit, Gfx.TEXT_JUSTIFY_LEFT);
+	}
+
+	// Numeric settings can come back as null or as a non-numeric string
+	// (e.g. a field cleared in Garmin Connect); comparing with null crashes.
+	function numberProp(key, def) {
+		var v = Application.Properties.getValue(key);
+		if (v != null && v has :toNumber) {
+			v = v.toNumber();
+		}
+		return v != null ? v : def;
 	}
 
 	function formatTime(sec) {
@@ -418,25 +365,36 @@ class AnyaBikeView extends Ui.DataField {
 		var width = dc.getWidth();
 		var height = dc.getHeight();
 
+		// compute() and onUpdate() are not paired 1:1, so convert units into locals
+		// instead of mutating the members (which would re-apply the conversion)
+		var avgSpd = averageSpeed;
+		var curSpd = currentSpeed;
+		var maxSpd = maxSpeed;
+		var alt = altitude;
+		var ascent = totalAscent;
+		var dist = elapsedDistance;
+		var spdUnitText, altUnitText, distUnitText, curSpeed, clockTime;
+		var slopeText, slopeIcon, slopeColor, slopeColorText, elapsedDistanceText;
+		var fourDigitShift = false;
 		var systemSettings = System.getDeviceSettings();
 		if (systemSettings.paceUnits == System.UNIT_STATUTE) {
 			spdUnitText = "mph";
-			averageSpeed /= 1.609344;
-			currentSpeed /= 1.609344;
-			maxSpeed /= 1.609344;
+			avgSpd /= 1.609344;
+			curSpd /= 1.609344;
+			maxSpd /= 1.609344;
 		} else {
 			spdUnitText = "km/h";
 		}
 		if (systemSettings.elevationUnits == System.UNIT_STATUTE) {
 			altUnitText = "ft";
-			altitude *= 3.2808399;
-			totalAscent *= 3.2808399;
+			alt *= 3.2808399;
+			ascent *= 3.2808399;
 		} else {
 			altUnitText = "m";
 		}
 		if (systemSettings.distanceUnits == System.UNIT_STATUTE) {
 			distUnitText = "mi";
-			elapsedDistance /= 1.609344;
+			dist /= 1.609344;
 		} else {
 			distUnitText = "km";
 		}
@@ -486,14 +444,14 @@ class AnyaBikeView extends Ui.DataField {
 			}
 		}
 
-		if (elapsedDistance >= 100) {
-			elapsedDistanceText = elapsedDistance.format("%.1f");
+		if (dist >= 100) {
+			elapsedDistanceText = dist.format("%.1f");
 			fourDigitShift = true;
-		} else if (elapsedDistance >= 10) {
-			elapsedDistanceText = elapsedDistance.format("%.2f");
+		} else if (dist >= 10) {
+			elapsedDistanceText = dist.format("%.2f");
 			fourDigitShift = true;
 		} else {
-			elapsedDistanceText = elapsedDistance.format("%.2f");
+			elapsedDistanceText = dist.format("%.2f");
 		}
 
 		clockTime = Gregorian.info(Time.now(), Time.FORMAT_SHORT);
@@ -507,19 +465,13 @@ class AnyaBikeView extends Ui.DataField {
 		dc.setColor(txtColor, -1);
 		dc.clear();
 
-		var arcSegment = Application.Properties.getValue("arcSegment");
 		var topSegment = Application.Properties.getValue("topSegment");
-
-		var cadenceBlue = Application.Properties.getValue("cadenceBlue").toNumber();
-		var cadenceGreen = Application.Properties.getValue("cadenceGreen").toNumber();
-		var cadenceOrange = Application.Properties.getValue("cadenceOrange").toNumber();
-		var cadenceRed = Application.Properties.getValue("cadenceRed").toNumber();
 
 		var unitsTop = spdUnitText;
 		if (topSegment == 1 || (topSegment == 3 && sporttype != 2)) {
-			curSpeed = currentSpeed.format("%d");
-			if (currentSpeed < 10 && currentSpeed >= 1) {
-				curSpeed = currentSpeed.format("%.1f");
+			curSpeed = curSpd.format("%d");
+			if (curSpd < 10 && curSpd >= 1) {
+				curSpeed = curSpd.format("%.1f");
 			}
 		} else if (topSegment == 2) {
 			unitsTop = "bpm";
@@ -547,85 +499,30 @@ class AnyaBikeView extends Ui.DataField {
 			Gfx.TEXT_JUSTIFY_LEFT
 		);
 
-		var altSegment = Application.Properties.getValue("altSegment");
-		if(altSegment == 2 && averageCadence != null && averageCadence != 0){
-			textWithIconOnCenter(
-				dc,
-				averageCadence.format("%d"),
-				"X ",
-				"",
-				line2Y - centerY,
-				centerY,
-				Gfx.FONT_MEDIUM,
-				10
-			);
-		}else if(altSegment == 1 && currentCadence != null && currentCadence != 0){
-			textWithIconOnCenter(
-				dc,
-				currentCadence.format("%d"),
-				"W ",
-				"",
-				line2Y - centerY,
-				centerY,
-				Gfx.FONT_MEDIUM,
-				10
-			);
-		}else if(altSegment == 3 && currentPower != null && currentPower != 0){
-			textWithIconOnCenter(
-				dc,
-				currentPower.format("%d"),
-				"C ",
-				"",
-				line2Y - centerY,
-				centerY,
-				Gfx.FONT_MEDIUM,
-				10
-			);
-		}else{
-			textWithIconOnCenter(
-				dc,
-				altitude.format("%d"),
-				"G",
-				altUnitText,
-				line2Y - centerY,
-				centerY,
-				Gfx.FONT_MEDIUM,
-				10
-			);
-		}
-		
-		textWithIconOnCenter(
-			dc,
-			totalAscent.format("%d"),
-			"H",
-			altUnitText,
-			width - (line2Y - centerY),
-			centerY,
-			Gfx.FONT_MEDIUM,
-			10
-		);
-		var middleSegment = Application.Properties.getValue("middleSegment");
+		var mid = line2Y - centerY;
+		var rightX = width - mid;
+		var y2 = line2Y - 2;
 
-		if (middleSegment == 5) {
-			dc.setColor(slopeColor, -1);
-			dc.fillRectangle(
-				centerX - (line2Y - centerY + 30) / 2,
-				centerY + 2,
-				line2Y - centerY + 30,
-				line2Y - centerY - 3
-			);
-			dc.setColor(slopeColorText, -1);
-			textWithIconOnCenter(
-				dc,
-				slopeText,
-				slopeIcon,
-				"%",
-				centerX,
-				centerY,
-				Gfx.FONT_MEDIUM,
-				10
-			);
+		// altitude field, can be replaced by cadence/avg cadence/power
+		var altSegment = Application.Properties.getValue("altSegment");
+		var text;
+		var icon = "X ";
+		var unit = "";
+		if (altSegment == 2 && averageCadence != null && averageCadence != 0) {
+			text = averageCadence.format("%d");
+		} else if (altSegment == 1 && currentCadence != null && currentCadence != 0) {
+			text = currentCadence.format("%d");
+			icon = "W ";
+		} else if (altSegment == 3 && currentPower != null && currentPower != 0) {
+			text = currentPower.format("%d");
+			icon = "C ";
+		} else {
+			text = alt.format("%d");
+			icon = "G";
+			unit = altUnitText;
 		}
+		textWithIconOnCenter(dc, text, icon, unit, mid, centerY, Gfx.FONT_MEDIUM, 10);
+		textWithIconOnCenter(dc, ascent.format("%d"), "H", altUnitText, rightX, centerY, Gfx.FONT_MEDIUM, 10);
 
 		dc.setColor(txtColor, -1);
 		var x = centerX;
@@ -645,208 +542,99 @@ class AnyaBikeView extends Ui.DataField {
 		);
 
 		var leftSegment = Application.Properties.getValue("leftSegment");
+		var middleSegment = Application.Properties.getValue("middleSegment");
+		var rightSegment = Application.Properties.getValue("rightSegment");
+		var hr = currentHeartRate;
 		var colorA = txtColor;
 		var colorB = lineColor;
-		if (currentHeartRate != null && (leftSegment == 1 || middleSegment == 1)) {
-			if (currentHeartRate >= zoneInfo[4]) {
+		if (hr != null && (leftSegment == 1 || middleSegment == 1)) {
+			if (hr >= zoneInfo[4]) {
 				colorA = 0xffffff;
 				colorB = 0xff0000;
-			} else if (currentHeartRate >= zoneInfo[3]) {
+			} else if (hr >= zoneInfo[3]) {
 				colorA = 0x000000;
 				colorB = 0xffaa00;
-			} else if (currentHeartRate >= zoneInfo[2]) {
+			} else if (hr >= zoneInfo[2]) {
 				colorA = 0x000000;
 				colorB = 0x00ff00;
-			} else if (currentHeartRate >= zoneInfo[1]) {
+			} else if (hr >= zoneInfo[1]) {
 				colorA = 0x000000;
 				colorB = 0x00aaff;
 			}
-			if (leftSegment == 1) {
-				dc.setColor(colorA, colorB);
-				dc.drawText(
-					display.hrOffset,
-					line2Y,
-					fontsport,
-					"  I ",
-					Gfx.TEXT_JUSTIFY_RIGHT
-				);
-				dc.setColor(txtColor, -1);
-				dc.drawText(
-					display.hrOffset + 2,
-					line2Y - 2,
-					Gfx.FONT_MEDIUM,
-					currentHeartRate.format("%d"),
-					Gfx.TEXT_JUSTIFY_LEFT
-				);
-			}
-			if (middleSegment == 1) {
-				dc.setColor(colorB, -1);
-				dc.fillRectangle(
-					centerX - (line2Y - centerY + 30) / 2,
-					centerY + 2,
-					line2Y - centerY + 30,
-					line2Y - centerY - 3
-				);
-				dc.setColor(txtColor, -1);
-				textWithIconOnCenter(
-					dc,
-					currentHeartRate.format("%d"),
-					"I",
-					"",
-					centerX,
-					centerY,
-					Gfx.FONT_MEDIUM,
-					10
-				);
-			}
 		}
 
-		var rightSegment = Application.Properties.getValue("rightSegment");
-		var toggleMinMax = Application.Properties.getValue("toggleMinMax");
-		var minMaxSegment = Application.Properties.getValue("minMaxSegment");
-		if (currentCadence != null && rightSegment == 1) {
-			
-			if (currentCadence > cadenceRed) {
+		// middle field
+		if (middleSegment == 5) {
+			middleBox(dc, slopeColor, centerX, centerY, mid);
+			dc.setColor(slopeColorText, -1);
+			textWithIconOnCenter(dc, slopeText, slopeIcon, "%", centerX, centerY, Gfx.FONT_MEDIUM, 10);
+		} else if (middleSegment == 1 && hr != null) {
+			middleBox(dc, colorB, centerX, centerY, mid);
+			dc.setColor(txtColor, -1);
+			textWithIconOnCenter(dc, hr.format("%d"), "I", "", centerX, centerY, Gfx.FONT_MEDIUM, 10);
+		} else if (middleSegment == 3) {
+			textWithIconOnCenter(dc, formatTime(elapsedTime), "", "", centerX, centerY, Gfx.FONT_MEDIUM, 10);
+		} else if (middleSegment == 4) {
+			textWithIconOnCenter(dc, currentPower.format("%d"), "C", "", centerX, centerY, Gfx.FONT_MEDIUM, 10);
+		}
+
+		// left field
+		if (leftSegment == 1 && hr != null) {
+			dc.setColor(colorA, colorB);
+			dc.drawText(display.hrOffset, line2Y, fontsport, "  I ", Gfx.TEXT_JUSTIFY_RIGHT);
+			dc.setColor(txtColor, -1);
+			dc.drawText(display.hrOffset + 2, y2, Gfx.FONT_MEDIUM, hr.format("%d"), Gfx.TEXT_JUSTIFY_LEFT);
+		} else if (leftSegment == 2 || leftSegment == 3) {
+			dc.setColor(txtColor, -1);
+			dc.drawText(
+				display.x2Offset,
+				y2,
+				Gfx.FONT_SMALL,
+				formatTime(leftSegment == 2 ? timerTime : elapsedTime),
+				Gfx.TEXT_JUSTIFY_LEFT
+			);
+		} else if (leftSegment == 4) {
+			dc.setColor(txtColor, -1);
+			dc.drawText(display.hrOffset, line2Y + 1, fontsport, "C", Gfx.TEXT_JUSTIFY_RIGHT);
+			dc.drawText(display.hrOffset + 2, y2, Gfx.FONT_SMALL, currentPower.format("%d"), Gfx.TEXT_JUSTIFY_LEFT);
+		}
+
+		// right field
+		if (rightSegment == 1 && currentCadence != null) {
+			if (currentCadence > numberProp("cadenceRed", 120)) {
 				dc.setColor(0xffffff, 0xff0000);
-			} else if (currentCadence > cadenceOrange) {
+			} else if (currentCadence > numberProp("cadenceOrange", 100)) {
 				dc.setColor(0x000000, 0xffaa00);
-			} else if (currentCadence > cadenceGreen) {
+			} else if (currentCadence > numberProp("cadenceGreen", 80)) {
 				dc.setColor(0x000000, 0x00ff00);
-			} else if (currentCadence > cadenceBlue) {
+			} else if (currentCadence > numberProp("cadenceBlue", 60)) {
 				dc.setColor(0x000000, 0x00aaff);
 			} else {
 				dc.setColor(txtColor, lineColor);
 			}
-			dc.drawText(
-				width - display.hrOffset,
-				line2Y,
-				fontsport,
-				" W  ",
-				Gfx.TEXT_JUSTIFY_LEFT
-			);
+			dc.drawText(width - display.hrOffset, line2Y, fontsport, " W  ", Gfx.TEXT_JUSTIFY_LEFT);
+			dc.setColor(txtColor, -1);
+			dc.drawText(width - display.hrOffset - 2, y2, Gfx.FONT_MEDIUM, currentCadence.format("%d"), Gfx.TEXT_JUSTIFY_RIGHT);
+		} else if (rightSegment == 2 || rightSegment == 3) {
+			var tx = 0;
+			if (rightSegment == 3 && width >= 400) {
+				tx = dc.getTextWidthInPixels("0", Gfx.FONT_SMALL).toDouble() / 3;
+			}
 			dc.setColor(txtColor, -1);
 			dc.drawText(
-				width - display.hrOffset - 2,
-				line2Y - 2,
-				Gfx.FONT_MEDIUM,
-				currentCadence.format("%d"),
+				width - display.x2Offset + tx,
+				y2,
+				Gfx.FONT_SMALL,
+				formatTime(rightSegment == 2 ? timerTime : elapsedTime),
 				Gfx.TEXT_JUSTIFY_RIGHT
 			);
+		} else if (rightSegment == 4) {
+			dc.setColor(txtColor, -1);
+			dc.drawText(width - display.hrOffset + 1, line2Y + 1, fontsport, "C", Gfx.TEXT_JUSTIFY_LEFT);
+			dc.drawText(width - display.hrOffset - 1, y2, Gfx.FONT_SMALL, currentPower.format("%d"), Gfx.TEXT_JUSTIFY_RIGHT);
 		}
 
-		if (leftSegment == 2 || rightSegment == 2) {
-			var timerTimeText = formatTime(timerTime);
-			if (leftSegment == 2) {
-				dc.drawText(
-					display.x2Offset,
-					line2Y - 2,
-					Gfx.FONT_SMALL,
-					timerTimeText,
-					Gfx.TEXT_JUSTIFY_LEFT
-				);
-			}
-			if (rightSegment == 2) {
-				dc.drawText(
-					width - display.x2Offset,
-					line2Y - 2,
-					Gfx.FONT_SMALL,
-					timerTimeText,
-					Gfx.TEXT_JUSTIFY_RIGHT
-				);
-			}
-		}
-
-		if (leftSegment == 3 || rightSegment == 3 || middleSegment == 3) {
-			var elapsedTimeText = formatTime(elapsedTime);
-			if (leftSegment == 3) {
-				dc.drawText(
-					display.x2Offset,
-					line2Y - 2,
-					Gfx.FONT_SMALL,
-					elapsedTimeText,
-					Gfx.TEXT_JUSTIFY_LEFT
-				);
-			}
-			if (rightSegment == 3) {
-				var tx = dc.getTextWidthInPixels("0", Gfx.FONT_SMALL).toDouble() / 3;
-				if(width < 400) {
-					tx = 0;
-				}
-				dc.drawText(
-					width - display.x2Offset + tx,
-					line2Y - 2,
-					Gfx.FONT_SMALL,
-					elapsedTimeText,
-					Gfx.TEXT_JUSTIFY_RIGHT
-				);
-			}
-			if (middleSegment == 3) {
-				textWithIconOnCenter(
-					dc,
-					elapsedTimeText,
-					"",
-					"",
-					centerX,
-					centerY,
-					Gfx.FONT_MEDIUM,
-					10
-				);
-			}
-		}
-
-		if (leftSegment == 4 || rightSegment == 4 || middleSegment == 4) {
-			var powerText = currentPower.format("%d");
-			if (leftSegment == 4) {
-				dc.setColor(txtColor, -1);
-				dc.drawText(
-					display.hrOffset,
-					line2Y + 1,
-					fontsport,
-					"C",
-					Gfx.TEXT_JUSTIFY_RIGHT
-				);
-				dc.setColor(txtColor, -1);
-				dc.drawText(
-					display.hrOffset + 2,
-					line2Y - 2,
-					Gfx.FONT_SMALL,
-					powerText,
-					Gfx.TEXT_JUSTIFY_LEFT
-				);
-			}
-			if (rightSegment == 4) {
-				dc.setColor(txtColor, -1);
-				dc.drawText(
-					width - display.hrOffset + 1,
-					line2Y + 1,
-					fontsport,
-					"C",
-					Gfx.TEXT_JUSTIFY_LEFT
-				);
-				dc.setColor(txtColor, -1);
-				dc.drawText(
-					width - display.hrOffset - 1,
-					line2Y - 2,
-					Gfx.FONT_SMALL,
-					powerText,
-					Gfx.TEXT_JUSTIFY_RIGHT
-				);
-			}
-			if (middleSegment == 4) {
-				dc.setColor(txtColor, -1);
-				textWithIconOnCenter(
-					dc,
-					powerText,
-					"C",
-					"",
-					centerX,
-					centerY,
-					Gfx.FONT_MEDIUM,
-					10
-				);
-			}
-		}
-
+		dc.setColor(txtColor, -1);
 		var hour = clockTime.hour;
 		if (!systemSettings.is24Hour) {
 			// Convert to 12-hour format
@@ -856,119 +644,45 @@ class AnyaBikeView extends Ui.DataField {
 				hour = 12;
 			}
 		}
+		var clockText = hour + ":" + clockTime.min.format("%02d");
 		dc.drawText(
 			centerX,
 			display.topShift,
 			Gfx.FONT_SMALL,
-			hour + ":" + clockTime.min.format("%02d"),
+			clockText,
 			Gfx.TEXT_JUSTIFY_CENTER | Gfx.TEXT_JUSTIFY_VCENTER
 		);
+		var clockRight = centerX + dc.getTextWidthInPixels(clockText, Gfx.FONT_SMALL) / 2;
 
-		var showCadence = minMaxSegment == 1;
-		if (toggleMinMax) {
+		// average / max values under the arc
+		var showCadence = Application.Properties.getValue("minMaxSegment") == 1;
+		if (Application.Properties.getValue("toggleMinMax")) {
 			showCadence = clockTime.sec % 6 < 3;
 		}
+		var avgText;
+		var maxText;
+		var avgIcon = "D";
+		var maxIcon = "E";
 		if (showCadence) {
-			dc.drawText(
-				line2Y - centerY,
-				centerY + display.halfShift + 4,
-				Gfx.FONT_MEDIUM,
-				averageCadence.format("%d"),
-				Gfx.TEXT_JUSTIFY_CENTER
-			);
-			dc.drawText(
-				line2Y - centerY,
-				centerY + display.halfShift - 12,
-				fontsport,
-				"X",
-				Gfx.TEXT_JUSTIFY_CENTER
-			);
-			dc.drawText(
-				width - (line2Y - centerY),
-				centerY + display.halfShift + 4,
-				Gfx.FONT_MEDIUM,
-				maxCadence.format("%d"),
-				Gfx.TEXT_JUSTIFY_CENTER
-			);
-			dc.drawText(
-				width - (line2Y - centerY),
-				centerY + display.halfShift - 12,
-				fontsport,
-				"Y",
-				Gfx.TEXT_JUSTIFY_CENTER
-			);
+			avgText = averageCadence.format("%d");
+			maxText = maxCadence.format("%d");
+			avgIcon = "X";
+			maxIcon = "Y";
 		} else {
-			dc.drawText(
-				line2Y - centerY,
-				centerY + display.halfShift + 4,
-				Gfx.FONT_MEDIUM,
-				averageSpeed.format("%.1f"),
-				Gfx.TEXT_JUSTIFY_CENTER
-			);
-			dc.drawText(
-				line2Y - centerY,
-				centerY + display.halfShift - 12,
-				fontsport,
-				"D",
-				Gfx.TEXT_JUSTIFY_CENTER
-			);
-			dc.drawText(
-				width - (line2Y - centerY),
-				centerY + display.halfShift + 4,
-				Gfx.FONT_MEDIUM,
-				maxSpeed.format("%.1f"),
-				Gfx.TEXT_JUSTIFY_CENTER
-			);
-			dc.drawText(
-				width - (line2Y - centerY),
-				centerY + display.halfShift - 12,
-				fontsport,
-				"E",
-				Gfx.TEXT_JUSTIFY_CENTER
-			);
+			avgText = avgSpd.format("%.1f");
+			maxText = maxSpd.format("%.1f");
 		}
+		var yv = centerY + display.halfShift;
+		dc.drawText(mid, yv + 4, Gfx.FONT_MEDIUM, avgText, Gfx.TEXT_JUSTIFY_CENTER);
+		dc.drawText(mid, yv - 12, fontsport, avgIcon, Gfx.TEXT_JUSTIFY_CENTER);
+		dc.drawText(rightX, yv + 4, Gfx.FONT_MEDIUM, maxText, Gfx.TEXT_JUSTIFY_CENTER);
+		dc.drawText(rightX, yv - 12, fontsport, maxIcon, Gfx.TEXT_JUSTIFY_CENTER);
 
-		var lineSunset = line3Y + display.tempSunsetShift;
-
-		if (temp != null) {
-			dc.setColor(0x00aaff, -1);
-			dc.drawText(
-				centerX - display.sunsetX,
-				lineSunset,
-				fontsport,
-				"B",
-				Gfx.TEXT_JUSTIFY_RIGHT
-			);
-			dc.setColor(txtColor, -1);
-			dc.drawText(
-				centerX - display.sunsetX + 2,
-				lineSunset,
-				font,
-				temp.format("%d") + tempUnitText,
-				Gfx.TEXT_JUSTIFY_LEFT
-			);
-		}
 		var sunsetText = "-:--";
 		if (sunset != null) {
 			sunsetText = sunset.hour + ":" + sunset.min.format("%02d");
 		}
-		// sunsetText = "19:38";line3Y+2
-		dc.setColor(0xffaa00, -1);
-		dc.drawText(
-			centerX + display.sunsetX,
-			lineSunset,
-			fontsport,
-			"A",
-			Gfx.TEXT_JUSTIFY_RIGHT
-		);
-		dc.setColor(txtColor, -1);
-		dc.drawText(
-			centerX + display.sunsetX + 2,
-			lineSunset,
-			font,
-			sunsetText,
-			Gfx.TEXT_JUSTIFY_LEFT
-		);
+		drawBottom(dc, centerX, line3Y, height, temp, sunsetText);
 
 		if (currentHeading != null) {
 			var headDiff = currentHeading - compass;
@@ -993,128 +707,215 @@ class AnyaBikeView extends Ui.DataField {
 			);
 		}
 
-		var gpsColor = txtColor;
-		switch (GPSaccuracy) {
-			case 0:
-			case 1:
-				gpsColor = 0xff0000;
-				break;
-			case 2:
-				gpsColor = 0xff5500;
-				break;
-			case 3:
-				gpsColor = 0xffaa00;
-				break;
-			case 4:
-				gpsColor = 0x00ff00;
-				break;
-		}
-		for (var i = 0; i < 4; i++) {
-			dc.setColor(GPSaccuracy > i ? gpsColor : lineColor, bgColor);
-			dc.fillRectangle(
-				display.offsetBattery + i * 3,
-				display.topShift + 8 - i * 2,
-				2,
-				i * 2 + 2
+		drawStatus(dc, width, clockRight);
+
+		var arcSegment = Application.Properties.getValue("arcSegment");
+		if (arcSegment == 1) {
+			gauge(
+				dc,
+				centerX,
+				halfr,
+				curSpd / 60,
+				zoneColor(curSpd, numberProp("speedGreen", 15), numberProp("speedOrange", 25), numberProp("speedRed", 35))
 			);
 		}
-
-		dc.setColor(txtColor, -1);
-		var batteryX = width - display.offsetBattery;
-		dc.drawRoundedRectangle(batteryX, display.topShift + 2, 19, 9, 1);
-		dc.drawRectangle(batteryX + 19, display.topShift + 5, 1, 3);
-		var systemStats = System.getSystemStats();
-		var battery = systemStats.battery / 25 + 1;
-		battery = battery.toNumber();
-		if (battery > 4) {
-			battery = 4;
-		}
-		for (var i = 0; i < battery; i++) {
-			dc.setColor(systemStats.battery > 10 ? 0x00ff00 : 0xff0000, bgColor);
-			dc.fillRectangle(batteryX + 2 + i * 4, display.topShift + 4, 3, 5);
-		}
-
-		if (arcSegment == 1) {
-			var speedGreen = Application.Properties.getValue("speedGreen").toNumber();
-			var speedOrange =
-				Application.Properties.getValue("speedOrange").toNumber();
-			var speedRed = Application.Properties.getValue("speedRed").toNumber();
-			var step = 15;
-			var speed = (currentSpeed / 60) * 180;
-			speed = speed.toNumber();
-			if (speed > 179) {
-				speed = 179;
-			}
-			speed++;
-			var speedColor = 0x00aaff;
-			if (currentSpeed > speedRed) {
-				speedColor = 0xff0000;
-			} else if (currentSpeed > speedOrange) {
-				speedColor = 0xffaa00;
-			} else if (currentSpeed > speedGreen) {
-				speedColor = 0x00ff00;
-			}
-
-			dc.setPenWidth(display.arcPenWidth);
-			dc.setColor(lineColor, -1);
-			dc.drawArc(centerX, centerY, halfr, Gfx.ARC_CLOCKWISE, 180, 0);
-			dc.setColor(speedColor, -1);
-			dc.drawArc(centerX, centerY, halfr, Gfx.ARC_CLOCKWISE, 180, 180 - speed);
-			dc.setPenWidth(display.arcPenWidth * 2);
-			for (var i = 1; i < 12; i++) {
-				dc.setColor(speed > i * step ? speedColor : lineColor, bgColor);
-				dc.drawArc(
-					centerX,
-					centerY,
-					halfr,
-					Gfx.ARC_CLOCKWISE,
-					180 - i * step,
-					180 - i * step - 1
-				);
-			}
-		}
-
-		drawPowerArc(arcSegment, dc, centerX, centerY, halfr, colorB);
+		drawPowerArc(arcSegment, dc, centerX, halfr);
 
 		dc.setColor(lineColor, bgColor);
 		dc.setPenWidth(1);
 		dc.drawLine(0, line1Y, width, line1Y);
-
 		dc.drawLine(0, line2Y, width, line2Y);
-
 		dc.drawLine(0, line3Y, width, line3Y);
 	}
 
-
-  (:oldApi) 
-	function drawPowerArc(arcSegment, dc, centerX, centerY, halfr, colorB){
+	function middleBox(dc, color, centerX, centerY, mid) {
+		dc.setColor(color, -1);
+		dc.fillRectangle(centerX - (mid + 30) / 2, centerY + 2, mid + 30, mid - 3);
 	}
 
-  (:newApi) 
-	function drawPowerArc(arcSegment, dc, centerX, centerY, halfr, colorB){
-		if (arcSegment == 2 || (arcSegment == 3 && sporttype != 2)) {
+	function zoneColor(v, green, orange, red) {
+		if (v > red) {
+			return 0xff0000;
+		}
+		if (v > orange) {
+			return 0xffaa00;
+		}
+		if (v > green) {
+			return 0x00ff00;
+		}
+		return 0x00aaff;
+	}
+
+	// Top arc filled to ratio (0..1) with tick marks every 15 degrees
+	function gauge(dc, c, r, ratio, color) {
+		var deg = (ratio * 180).toNumber();
+		if (deg > 179) {
+			deg = 179;
+		}
+		deg++;
+		dc.setPenWidth(display.arcPenWidth);
+		dc.setColor(lineColor, -1);
+		dc.drawArc(c, c, r, Gfx.ARC_CLOCKWISE, 180, 0);
+		dc.setColor(color, -1);
+		dc.drawArc(c, c, r, Gfx.ARC_CLOCKWISE, 180, 180 - deg);
+		dc.setPenWidth(display.arcPenWidth * 2);
+		for (var i = 15; i < 180; i += 15) {
+			dc.setColor(deg > i ? color : lineColor, bgColor);
+			dc.drawArc(c, c, r, Gfx.ARC_CLOCKWISE, 180 - i, 179 - i);
+		}
+	}
+
+
+	// Temperature and sunset: bigger system font on larger displays, the whole
+	// group centered so it stays inside the round screen
+	function drawBottom(dc, centerX, line3Y, height, temp, sunsetText) {
+		var fnt = display.bottomFont;
+		if (fnt == null) {
+			// small displays: original layout with the custom font
+			var y = line3Y + display.tempSunsetShift;
+			if (temp != null) {
+				dc.setColor(0x00aaff, -1);
+				dc.drawText(centerX - display.sunsetX, y, fontsport, "B", Gfx.TEXT_JUSTIFY_RIGHT);
+				dc.setColor(txtColor, -1);
+				dc.drawText(centerX - display.sunsetX + 2, y, font, temp.format("%d") + tempUnitText, Gfx.TEXT_JUSTIFY_LEFT);
+			}
+			dc.setColor(0xffaa00, -1);
+			dc.drawText(centerX + display.sunsetX, y, fontsport, sunRise ? "Z" : "A", Gfx.TEXT_JUSTIFY_RIGHT);
+			dc.setColor(txtColor, -1);
+			dc.drawText(centerX + display.sunsetX + 2, y, font, sunsetText, Gfx.TEXT_JUSTIFY_LEFT);
+			return;
+		}
+		var yc = (line3Y + height - 16) / 2;
+		var gap = height / 40;
+		// icon glyphs are drawn from the top; their visual center is ~11px below it
+		var iconY = yc - 11;
+		var vc = Gfx.TEXT_JUSTIFY_LEFT | Gfx.TEXT_JUSTIFY_VCENTER;
+		var sw = dc.getTextWidthInPixels(sunsetText, fnt);
+		var sunW = dc.getTextWidthInPixels("A", fontsport) + 2 + sw;
+		var x = centerX - sunW / 2;
+		if (temp != null) {
+			// the unit letter does not fit next to the bigger font on smaller screens
+			var tempText = temp.format("%d") + "°";
+			var thermoW = dc.getTextWidthInPixels("B", fontsport) + 2;
+			var tw = dc.getTextWidthInPixels(tempText, fnt);
+			x = centerX - (thermoW + tw + 2 * gap + sunW) / 2;
+			dc.setColor(0x00aaff, -1);
+			dc.drawText(x, iconY, fontsport, "B", Gfx.TEXT_JUSTIFY_LEFT);
+			dc.setColor(txtColor, -1);
+			dc.drawText(x + thermoW, yc, fnt, tempText, vc);
+			x += thermoW + tw + 2 * gap;
+		}
+		dc.setColor(0xffaa00, -1);
+		dc.drawText(x, iconY, fontsport, sunRise ? "Z" : "A", Gfx.TEXT_JUSTIFY_LEFT);
+		dc.setColor(txtColor, -1);
+		dc.drawText(x + sunW - sw, yc, fnt, sunsetText, vc);
+	}
+
+	// GPS and battery indicators scaled by display.iconScale. The battery's outer
+	// edge is fitted inside the top arc (with a gap) and it grows towards the
+	// clock; the GPS bars mirror it on the left side.
+	function drawStatus(dc, width, clockRight) {
+		var s = display.iconScale;
+		var c = width / 2;
+		var cy = display.topShift + 6;
+		var w = (19 * s + 0.5).toNumber();
+		var h = (9 * s + 0.5).toNumber();
+		var y = cy - h / 2;
+
+		// inner edge of the arc minus a gap of half the arc width
+		var r = c - 4 - display.arcPenWidth;
+		var dy = c - y;
+		var right = (c + Math.sqrt(r * r - dy * dy)).toNumber();
+		var x = right - 1 - w;
+
+		// GPS bars, bottom aligned, mirrored to the battery
+		var barW = (2 * s + 0.5).toNumber();
+		var step = (3 * s + 0.5).toNumber();
+		var gpsX = width - x - (3 * step + barW);
+		var bottom = cy + (4 * s + 0.5).toNumber();
+		var color = 0x00ff00;
+		if (GPSaccuracy < 2) {
+			color = 0xff0000;
+		} else if (GPSaccuracy == 2) {
+			color = 0xff5500;
+		} else if (GPSaccuracy == 3) {
+			color = 0xffaa00;
+		}
+		for (var i = 0; i < 4; i++) {
+			var bh = ((2 * i + 2) * s + 0.5).toNumber();
+			dc.setColor(GPSaccuracy > i ? color : lineColor, bgColor);
+			dc.fillRectangle(gpsX + i * step, bottom - bh, barW, bh);
+		}
+
+		var pct = System.getSystemStats().battery;
+		if (Application.Properties.getValue("batteryPercent")) {
+			// aligned to the arc; if it would touch the clock use the narrow
+			// custom font, then drop the "%"
+			var txt = pct.format("%d") + "%";
+			var fnt = Gfx.FONT_XTINY;
+			var room = right - clockRight - 3;
+			if (dc.getTextWidthInPixels(txt, fnt) > room) {
+				fnt = font;
+				if (dc.getTextWidthInPixels(txt, fnt) > room) {
+					txt = pct.format("%d");
+				}
+			}
+			dc.setColor(pct > 10 ? txtColor : 0xff0000, -1);
+			dc.drawText(right, cy, fnt, txt, Gfx.TEXT_JUSTIFY_RIGHT | Gfx.TEXT_JUSTIFY_VCENTER);
+			return;
+		}
+
+		// 1px outline is fine up to iconScale < 2
+		dc.setColor(txtColor, -1);
+		dc.drawRoundedRectangle(x, y, w, h, 1);
+		var nubH = h - 2 * (3 * s + 0.5).toNumber();
+		dc.fillRectangle(x + w, y + (h - nubH) / 2, 1, nubH);
+
+		var cells = (pct / 25 + 1).toNumber();
+		if (cells > 4) {
+			cells = 4;
+		}
+		var inner = w - 4;
+		var cellStep = (inner + 1) / 4;
+		var cellW = cellStep - 1;
+		var cx = x + 2 + (inner - (3 * cellStep + cellW)) / 2;
+		dc.setColor(pct > 10 ? 0x00ff00 : 0xff0000, -1);
+		for (var i = 0; i < cells; i++) {
+			dc.fillRectangle(cx + i * cellStep, y + 2, cellW, h - 4);
+		}
+	}
+
+	(:oldApi)
+	function drawPowerArc(arcSegment, dc, c, halfr) {
+	}
+
+	(:newApi)
+	function drawPowerArc(arcSegment, dc, c, halfr) {
+		if (arcSegment == 3 && sporttype == 2) {
+			var powerRed = numberProp("powerRed", 291);
+			gauge(
+				dc,
+				c,
+				halfr,
+				currentPower.toFloat() / (powerRed + 100),
+				zoneColor(currentPower, numberProp("powerGreen", 180), numberProp("powerOrange", 254), powerRed)
+			);
+		} else if (arcSegment == 2 || arcSegment == 3) {
 			if (restingHR == null) {
 				restingHR = 40;
 			}
-
-			if (currentHeartRate == null) {
-				currentHeartRate = 0;
-			}
-			colorB = lineColor;
-			if (currentHeartRate >= zoneInfo[4]) {
+			var hr = currentHeartRate == null ? 0 : currentHeartRate;
+			var colorB = lineColor;
+			if (hr >= zoneInfo[4]) {
 				colorB = 0xff0000;
-			} else if (currentHeartRate >= zoneInfo[3]) {
+			} else if (hr >= zoneInfo[3]) {
 				colorB = 0xffaa00;
-			} else if (currentHeartRate >= zoneInfo[2]) {
+			} else if (hr >= zoneInfo[2]) {
 				colorB = 0x00ff00;
-			} else if (currentHeartRate >= zoneInfo[1]) {
+			} else if (hr >= zoneInfo[1]) {
 				colorB = 0x00aaff;
 			}
-			var step = 15;
-			var hrate =
-				((currentHeartRate - restingHR).toFloat() / (zoneInfo[5] - restingHR)) *
-				180;
-			hrate = hrate.toNumber();
+			var hrate = (((hr - restingHR).toFloat() / (zoneInfo[5] - restingHR)) * 180).toNumber();
 			if (hrate > 180) {
 				hrate = 180;
 			}
@@ -1123,77 +924,21 @@ class AnyaBikeView extends Ui.DataField {
 			}
 
 			dc.setPenWidth(display.arcPenWidth * 2);
-			for (var i = 1; i < 12; i++) {
-				dc.setColor(hrate >= i * step ? colorB : lineColor, bgColor);
-				dc.drawArc(
-					centerX,
-					centerY,
-					halfr,
-					Gfx.ARC_CLOCKWISE,
-					180 - i * step,
-					180 - i * step - 1
-				);
+			for (var i = 15; i < 180; i += 15) {
+				dc.setColor(hrate >= i ? colorB : lineColor, bgColor);
+				dc.drawArc(c, c, halfr, Gfx.ARC_CLOCKWISE, 180 - i, 179 - i);
 			}
 			dc.setPenWidth(display.arcPenWidth + 1);
 			dc.setColor(lineColor, -1);
-			dc.drawArc(centerX, centerY, halfr, Gfx.ARC_CLOCKWISE, 180, 0);
+			dc.drawArc(c, c, halfr, Gfx.ARC_CLOCKWISE, 180, 0);
 
 			if (hrate > 0) {
 				dc.setPenWidth(display.arcPenWidth);
 				dc.setColor(bgColor, -1);
-				dc.drawArc(centerX, centerY, halfr, Gfx.ARC_CLOCKWISE, 180, 0);
+				dc.drawArc(c, c, halfr, Gfx.ARC_CLOCKWISE, 180, 0);
 				dc.setColor(colorB, -1);
-				dc.drawArc(
-					centerX,
-					centerY,
-					halfr,
-					Gfx.ARC_CLOCKWISE,
-					180,
-					180 - hrate
-				);
+				dc.drawArc(c, c, halfr, Gfx.ARC_CLOCKWISE, 180, 180 - hrate);
 			}
 		}
-
-		if (arcSegment == 3 && sporttype == 2) {
-			var powerGreen = Application.Properties.getValue("powerGreen").toNumber();
-			var powerOrange =
-				Application.Properties.getValue("powerOrange").toNumber();
-			var powerRed = Application.Properties.getValue("powerRed").toNumber();
-			var step = 15;
-			var power = (currentPower / (powerRed + 100)) * 180;
-			power = power.toNumber();
-			if (power > 179) {
-				power = 179;
-			}
-			power++;
-			var powerColor = 0x00aaff;
-			if (currentPower > powerRed) {
-				powerColor = 0xff0000;
-			} else if (currentPower > powerOrange) {
-				powerColor = 0xffaa00;
-			} else if (currentPower > powerGreen) {
-				powerColor = 0x00ff00;
-			}
-
-			dc.setPenWidth(display.arcPenWidth);
-			dc.setColor(lineColor, -1);
-			dc.drawArc(centerX, centerY, halfr, Gfx.ARC_CLOCKWISE, 180, 0);
-			dc.setColor(powerColor, -1);
-			dc.drawArc(centerX, centerY, halfr, Gfx.ARC_CLOCKWISE, 180, 180 - power);
-			dc.setPenWidth(display.arcPenWidth * 2);
-			for (var i = 1; i < 12; i++) {
-				dc.setColor(power > i * step ? powerColor : lineColor, bgColor);
-				dc.drawArc(
-					centerX,
-					centerY,
-					halfr,
-					Gfx.ARC_CLOCKWISE,
-					180 - i * step,
-					180 - i * step - 1
-				);
-			}
-		}
-
 	}
-
 }

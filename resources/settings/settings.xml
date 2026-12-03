@@ -78,6 +78,9 @@
     <setting propertyKey="@Properties.toggleMinMax" title="@Strings.ToggleMinMax">
         <settingConfig type="boolean" />
     </setting>
+    <setting propertyKey="@Properties.batteryPercent" title="@Strings.BatteryPercent">
+        <settingConfig type="boolean" />
+    </setting>
     <setting propertyKey="@Properties.gradeUsePressure" title="@Strings.GradeUsePressure">
         <settingConfig type="boolean" />
     </setting>

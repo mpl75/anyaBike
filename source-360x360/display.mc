@@ -12,4 +12,8 @@ class Display {
 	var topShift = 40;
 	var spdUnitTextOffset = 65;
 	var arcPenWidth = 15;
+	// scale of GPS and battery indicators
+	var iconScale = 1.4;
+	// font of temperature/sunset at the bottom, null = custom small font
+	var bottomFont = Gfx.FONT_TINY;
 }

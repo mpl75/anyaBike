@@ -22,8 +22,8 @@
     <string id="TimerTime">Timer time</string>
     <string id="Power">Power</string>
     <string id="Grade">Gradient</string>
-    <string id="GradeUsePressure">Use Pressure if available for Gradient</string>
-    <string id="GradeUseOld">Use old Gradient alogrithm</string>
+    <string id="GradeUsePressure">Faster gradient: use air pressure if available</string>
+    <string id="GradeUseOld">Smooth gradient over 100 m (off = faster, 50 m)</string>
     <string id="MiddleSegment">Middle field</string>
     <string id="MiddleSegmentPrompt">Choose data shown in the middle</string>
     <string id="TopSegment">Upper field</string>
@@ -35,6 +35,7 @@
     <string id="AltSegmentPrompt">Choose data visualised in the altutude segment</string>
     <string id="Speed">Speed</string>
     <string id="ToggleMinMax">Toggle Max/Min speed and cadence in 3s intevals</string>
+    <string id="BatteryPercent">Show battery as percentage</string>
     <string id="MinMaxSegment">Min/Max fields</string>
     <string id="MinMaxSegmentPrompt">Choose data shown in the min/max fields</string>
 </strings>

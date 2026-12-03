@@ -22,8 +22,8 @@
     <string id="TimerTime">Stopky</string>
     <string id="Power">Výkon</string>
     <string id="Grade">Sklon</string>
-    <string id="GradeUsePressure">Použít tlak pro sklon, když je dostupný</string>
-    <string id="GradeUseOld">Použít starší algoritmus pro sklon</string>
+    <string id="GradeUsePressure">Rychlejší sklon: použít tlak vzduchu, když je dostupný</string>
+    <string id="GradeUseOld">Klidný sklon ze 100 m (vypnuto = rychlejší, 50 m)</string>
     <string id="MiddleSegment">Prostření pole</string>
     <string id="MiddleSegmentPrompt">Vyberte údaj, který se zobrazí uprostřed</string>
     <string id="TopSegment">Horní pole</string>
@@ -35,6 +35,7 @@
     <string id="AltSegmentPrompt">Vyberte údaj, který se zobrazí v poli výšky</string>
     <string id="Speed">Rychlost</string>
     <string id="ToggleMinMax">Co 3s přepínat Max/Min rychlost a kadenci</string>
+    <string id="BatteryPercent">Zobrazit baterii v procentech</string>
     <string id="MinMaxSegment">Min/Max pole</string>
     <string id="MinMaxSegmentPrompt">Vyberte údaje, které se zobrazí v min/max polích</string>
 </strings>
