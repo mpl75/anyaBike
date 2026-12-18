@@ -36,6 +36,10 @@
     <string id="Speed">Speed</string>
     <string id="ToggleMinMax">Toggle Max/Min speed and cadence in 3s intevals</string>
     <string id="BatteryPercent">Show battery as percentage</string>
+    <string id="TempSource">Temperature</string>
+    <string id="TempSourcePrompt">The watch sensor is warmed by your body and the sun; the forecast needs the phone connected</string>
+    <string id="TempSensor">Watch sensor</string>
+    <string id="TempForecast">Weather forecast</string>
     <string id="MinMaxSegment">Min/Max fields</string>
     <string id="MinMaxSegmentPrompt">Choose data shown in the min/max fields</string>
 </strings>

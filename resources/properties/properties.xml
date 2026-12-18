@@ -7,6 +7,7 @@
   <property id="minMaxSegment" type="number">2</property>
   <property id="toggleMinMax" type="boolean">false</property>
   <property id="batteryPercent" type="boolean">false</property>
+  <property id="tempSource" type="number">0</property>
   <property id="gradeUsePressure" type="boolean">true</property>
   <property id="gradeUseOld" type="boolean">true</property>
   <property id="middleSegment" type="number">5</property>

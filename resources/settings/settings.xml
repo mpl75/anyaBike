@@ -81,6 +81,13 @@
     <setting propertyKey="@Properties.batteryPercent" title="@Strings.BatteryPercent">
         <settingConfig type="boolean" />
     </setting>
+    <setting propertyKey="@Properties.tempSource" title="@Strings.TempSource" prompt="@Strings.TempSourcePrompt">
+        <settingConfig type="list">
+            <listEntry value="0">@Strings.TempSensor</listEntry>
+            <listEntry value="1">@Strings.TempForecast</listEntry>
+            <listEntry value="2">@Strings.Off</listEntry>
+        </settingConfig>
+    </setting>
     <setting propertyKey="@Properties.gradeUsePressure" title="@Strings.GradeUsePressure">
         <settingConfig type="boolean" />
     </setting>

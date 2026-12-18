@@ -36,6 +36,10 @@
     <string id="Speed">Rychlost</string>
     <string id="ToggleMinMax">Co 3s přepínat Max/Min rychlost a kadenci</string>
     <string id="BatteryPercent">Zobrazit baterii v procentech</string>
+    <string id="TempSource">Teplota</string>
+    <string id="TempSourcePrompt">Senzor hodinek ohřívá tělo a slunce, předpověď potřebuje připojený telefon</string>
+    <string id="TempSensor">Senzor hodinek</string>
+    <string id="TempForecast">Předpověď počasí</string>
     <string id="MinMaxSegment">Min/Max pole</string>
     <string id="MinMaxSegmentPrompt">Vyberte údaje, které se zobrazí v min/max polích</string>
 </strings>

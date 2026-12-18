@@ -34,6 +34,7 @@ class AnyaBikeView extends Ui.DataField {
 	// next sun event shown at the bottom: true = sunrise, false = sunset
 	var sunRise = false;
 	hidden var sunCalcAt = 0;
+	hidden var tempAt = 0;
 
 	var zoneInfo;
 	var restingHR, sporttype;
@@ -249,24 +250,22 @@ class AnyaBikeView extends Ui.DataField {
 			totalAscent = nz(info.totalAscent).toFloat();
 		}
 
-		if (
-			Toybox has :SensorHistory &&
-			Toybox.SensorHistory has :getTemperatureHistory
-		) {
-			try {
-				// Set up the method with parameters
-				var tempIter = Toybox.SensorHistory.getTemperatureHistory({
-					:period => 1,
-				}).next();
-				if (tempIter != null) {
-					if(tempIter.data != null) {
-						temperature = tempIter.data.toFloat();
-					}
-				}
-			} 
-			catch( ex ) {
-				//garmin sdk devs are piece of shit!
-				System.println(ex);
+		// temperature source: 0 = watch sensor, 1 = weather forecast, 2 = off
+		var tempSource = Application.Properties.getValue("tempSource");
+		if (tempSource == 2) {
+			temperature = null;
+		} else if (tempSource == 1) {
+			// forecast changes slowly: read it once a minute, retry sooner if missing
+			var t = Time.now().value();
+			if (t >= tempAt) {
+				temperature = forecastTemp();
+				tempAt = t + (temperature == null ? 5 : 60);
+			}
+		} else {
+			tempAt = 0;
+			var t = sensorTemp();
+			if (t != null) {
+				temperature = t;
 			}
 		}
 
@@ -309,6 +308,35 @@ class AnyaBikeView extends Ui.DataField {
 
 	function nz(v) {
 		return v == null ? 0.0f : v;
+	}
+
+	// last sample of the watch's temperature sensor, null if none
+	function sensorTemp() {
+		if (Toybox has :SensorHistory && Toybox.SensorHistory has :getTemperatureHistory) {
+			try {
+				var s = Toybox.SensorHistory.getTemperatureHistory({ :period => 1 }).next();
+				if (s != null && s.data != null) {
+					return s.data.toFloat();
+				}
+			} catch (ex) {
+				// some devices throw when the sensor is missing
+			}
+		}
+		return null;
+	}
+
+	// current temperature from Garmin weather (synced from the phone), null if unknown
+	(:newApi)
+	function forecastTemp() {
+		var c = Toybox.Weather.getCurrentConditions();
+		return c != null && c.temperature != null ? c.temperature.toFloat() : null;
+	}
+
+	// no Weather API on these devices: keep using the sensor
+	(:oldApi)
+	function forecastTemp() {
+		var t = sensorTemp();
+		return t != null ? t : temperature;
 	}
 
 	(:newApi)
