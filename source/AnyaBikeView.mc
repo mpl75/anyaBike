@@ -251,7 +251,7 @@ class AnyaBikeView extends Ui.DataField {
 		}
 
 		// temperature source: 0 = watch sensor, 1 = weather forecast, 2 = off
-		var tempSource = Application.Properties.getValue("tempSource");
+		var tempSource = prop("tempSource");
 		if (tempSource == 2) {
 			temperature = null;
 		} else if (tempSource == 1) {
@@ -357,10 +357,20 @@ class AnyaBikeView extends Ui.DataField {
 		dc.drawText(x + w + 1, y + hShift, font, unit, Gfx.TEXT_JUSTIFY_LEFT);
 	}
 
+	// Settings added in a newer version are missing on watches whose stored
+	// settings were not synced yet after the update: getValue then throws.
+	function prop(key) {
+		try {
+			return Application.Properties.getValue(key);
+		} catch (ex) {
+			return null;
+		}
+	}
+
 	// Numeric settings can come back as null or as a non-numeric string
 	// (e.g. a field cleared in Garmin Connect); comparing with null crashes.
 	function numberProp(key, def) {
-		var v = Application.Properties.getValue(key);
+		var v = prop(key);
 		if (v != null && v has :toNumber) {
 			v = v.toNumber();
 		}
@@ -876,7 +886,7 @@ class AnyaBikeView extends Ui.DataField {
 		}
 
 		var pct = System.getSystemStats().battery;
-		if (Application.Properties.getValue("batteryPercent")) {
+		if (prop("batteryPercent")) {
 			// aligned to the arc; if it would touch the clock use the narrow
 			// custom font, then drop the "%"
 			var txt = pct.format("%d") + "%";
